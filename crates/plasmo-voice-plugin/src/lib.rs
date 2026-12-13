@@ -14,34 +14,22 @@
 //! | [`control`] | any | The control plane state machine: the join handshake, the registration burst, and every serverbound packet's reply. Returns messages to deliver; knows nothing about Pumpkin. |
 //! | [`server`] | any | The UDP protocol semantics — packet decoding, per-connection secrets, activation- and position-filtered audio fan-out. Socket-free, so it is fully unit-tested on the host. |
 //! | [`runtime`] | any | The process-global socket + protocol state, the socket bind, and the bounded per-tick pump. |
-//! | `channel` | WASI | The `plasmo:voice` plugin-message channel: inbound `PlayerCustomPayloadEvent`, outbound `send_custom_payload`, and the join/leave/move events that feed the control plane. |
+//! | `channel` | WASI | The `plasmo:voice/v2` plugin-message channel: inbound `PlayerCustomPayloadEvent`, outbound `send_custom_payload`, and the join/leave/move events that feed the control plane. |
+//! | `commands` | WASI | Mute commands and their permission checks. |
 //! | `tick` | WASI | The Pumpkin event bridge: a `ServerTickStartEvent` handler that drives the pump and delivers the control plane's outgoing messages. |
 //! | `glue` | WASI | The `Plugin` impl, `plasmo:voice/v2` IPC handling, and persistence into `context.get_data_folder()`. |
 //!
 //! ## Why the Pumpkin ABI is gated on `target_os = "wasi"`
 //!
-//! `pumpkin-plugin-api` generates the component's guest exports, whose symbol
-//! names are WIT-mangled (`pumpkin:plugin/metadata@0.1.0#get-metadata`). rustc
-//! lists every exported symbol in the ELF *version script* it gives the linker for
-//! a `cdylib`, and a version script cannot contain `:`, `@` or `#` — so linking
-//! this crate for a native target fails outright. The dependency is therefore
-//! declared only for WASI (see `Cargo.toml`), and everything that names it lives
-//! in `tick`/`glue`.
-//!
-//! That split is what makes the interesting half testable: the protocol server,
-//! the state format and the pump are ordinary Rust with no Pumpkin types, so
-//! they run under `cargo test` on the host. The ABI glue is covered by the
-//! `wasm32-wasip2` build and the component-shape checks in CI.
+//! Only `channel`, `commands`, `tick` and `glue` depend on `pumpkin-plugin-api`.
+//! Native tests exercise the protocol, persistence and socket pump without a
+//! running host. CI checks the component exports and WASI imports separately.
 //!
 //! ## Threading model
 //!
-//! `wasm32-wasip2` has **no threads**. The UDP listener therefore cannot own a
-//! thread: it is polled cooperatively from a Pumpkin tick event (see `tick`), with
-//! a bounded per-tick datagram budget so a burst of voice traffic can never starve
-//! the server tick. Audio is never pushed over IPC — IPC is a control plane only.
-//!
-//! Pumpkin 0.2.0 does not put an `on_tick` callback on the `Plugin` trait, so the
-//! tick *event* is the supported clock source; that choice is confined to `tick`.
+//! Each `ServerTickStartEvent` drains a bounded batch of UDP datagrams. Async
+//! host calls can overlap other callbacks, so take messages out of the runtime
+//! before awaiting delivery. IPC carries control messages only.
 
 use plasmo_voice_core::wire::ConnectionPacket;
 use plasmo_voice_core::{TcpCodec, TcpPacket};
@@ -232,8 +220,9 @@ pub fn player_connect_reply(
 /// Compiled only for WASI, because that dependency is (see the module docs).
 #[cfg(target_os = "wasi")]
 mod glue {
-    use pumpkin_plugin_api::wit::{IpcMessage, PluginId};
-    use pumpkin_plugin_api::{Context, Plugin, PluginMetadata, permissions, register_plugin};
+    use pumpkin_plugin_api::{
+        Context, IpcMessage, Plugin, PluginId, PluginMetadata, permissions, register_plugin,
+    };
     use uuid::Uuid;
 
     use crate::config::{PluginConfig, ServerConfig};
@@ -263,20 +252,20 @@ mod glue {
                 // namespace is resolved at runtime rather than declared up front.
                 dependencies: Vec::new(),
                 // The host enforces these at load time; they are the minimum needed
-                // to bind a UDP socket, talk to peers, and persist `state.json`.
+                // to bind a UDP socket, talk to peers, and persist `state.toml`.
                 permissions: vec![
                     // Bind and read the voice socket.
                     permissions::NETWORK_UDP.to_string(),
                     permissions::NETWORK_UDP_CONNECT.to_string(),
                     permissions::NETWORK_UDP_OUTGOING_DATAGRAM.to_string(),
-                    // Persist state.json in plugins/data/<name>.
+                    // Persist state.toml in plugins/data/<name>.
                     permissions::FS_READ_DATA.to_string(),
                     permissions::FS_WRITE_DATA.to_string(),
                 ],
             }
         }
 
-        fn on_load(&self, context: Context) -> Result<(), String> {
+        async fn on_load(&self, context: Context) -> Result<(), String> {
             let folder = context.get_data_folder();
             tracing::info!(%folder, "loading the Plasmo Voice server");
 
@@ -359,12 +348,12 @@ mod glue {
             // The tick pump is the data plane's clock: without it the socket is never
             // drained. Registering it here (and not in `new`) guarantees the runtime
             // is already installed, so the very first tick finds something to pump.
-            let handler_id = tick::register(&context)?;
+            let handler_id = tick::register(&context);
 
-            // The control plane travels over the `plasmo:voice` plugin-message channel:
+            // The control plane travels over the `plasmo:voice/v2` plugin-message channel:
             // the handshake, the registration burst and every reply to a client packet
             // are written from the tick pump, and read from the payload handler.
-            let channel_handlers = channel::register(&context)?;
+            let channel_handlers = channel::register(&context);
 
             // The mute administration commands (`/vmute`, `/vunmute`, `/vmutelist`)
             // and their permission nodes mirror upstream's `voiceMuteCommand`,
@@ -373,7 +362,7 @@ mod glue {
             // once, at registration: they decide whether the affected player is
             // told by `/vmute` / `/vunmute`.
             let command_count =
-                commands::register(&context, config.notify_muted, config.notify_unmuted)?;
+                commands::register(&context, config.notify_muted, config.notify_unmuted).await;
 
             // The values are inlined into the message on purpose: Pumpkin's non-TTY
             // "simple logger" prints the message text only and drops every structured
@@ -392,7 +381,7 @@ mod glue {
             Ok(())
         }
 
-        fn on_unload(&self, _context: Context) -> Result<(), String> {
+        async fn on_unload(&self, _context: Context) -> Result<(), String> {
             // Flush the current endpoint before the socket goes away. Everything is
             // read out first and the runtime torn down in the same lock scope, so a
             // tick landing mid-unload can only observe the already-stopped state.
@@ -438,7 +427,7 @@ mod glue {
         /// from an unrelated plugin is rejected with an explanation rather than
         /// ignored: the sender is waiting on a reply and deserves to know why it
         /// will not get one.
-        fn handle_ipc_message(
+        async fn handle_ipc_message(
             &self,
             _sender: PluginId,
             message: IpcMessage,

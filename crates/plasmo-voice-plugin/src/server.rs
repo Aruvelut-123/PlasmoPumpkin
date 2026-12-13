@@ -4,7 +4,7 @@
 //! secrets, audio fan-out) and never touches a socket itself. `lib.rs` drives it
 //! from the plugin's `std::net::UdpSocket`, while tests drive it directly with
 //! synthetic datagrams — so the interesting logic is covered on the host target
-//! even though the real server runs on `wasm32-wasip2`.
+//! even though the real server runs on `wasm32-wasip3`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -151,7 +151,7 @@ pub struct Outgoing {
 pub struct Handled {
     /// Datagrams to send back (relayed audio and self-info; pings are never answered).
     pub outgoing: Vec<Outgoing>,
-    /// Control-plane messages to deliver over the `plasmo:voice` channel. The very first
+    /// Control-plane messages to deliver over the `plasmo:voice/v2` channel. The very first
     /// datagram of a session produces the registration burst here.
     pub control: Vec<Outbound>,
     /// Set when the packet was a ping — a registration request or keep-alive ack.
@@ -192,7 +192,7 @@ pub struct Sweep {
 #[derive(Debug)]
 pub struct VoiceServer {
     codec: UdpCodec,
-    /// The `plasmo:voice` control plane: secrets, config and the packets a client
+    /// The `plasmo:voice/v2` control plane: secrets, config and the packets a client
     /// exchanges with us over the plugin-message channel.
     control: ControlPlane,
     /// secret -> client
@@ -237,7 +237,7 @@ pub struct VoiceServer {
     unknown_secret_drops: u64,
     /// How many datagrams were not Plasmo Voice packets at all.
     malformed_drops: u64,
-    /// Payloads that arrived on the `plasmo:voice` channel and did not decode.
+    /// Payloads that arrived on the `plasmo:voice/v2` channel and did not decode.
     undecodable_payloads: u64,
 }
 
@@ -279,7 +279,7 @@ impl VoiceServer {
         }
     }
 
-    /// Records a payload on the `plasmo:voice` channel that the codec refused.
+    /// Records a payload on the `plasmo:voice/v2` channel that the codec refused.
     ///
     /// Upstream treats all three causes (unknown id, wrong direction, malformed body) as
     /// silence, and so do we — but a *client* whose payloads consistently fail to decode
@@ -313,7 +313,7 @@ impl VoiceServer {
         self.control.config()
     }
 
-    /// Handles one `plasmo:voice` control payload, returning the messages to deliver.
+    /// Handles one `plasmo:voice/v2` control payload, returning the messages to deliver.
     ///
     /// The control plane is stateless, so this clones it to break the borrow overlap:
     /// `ControlPlane::handle` needs the plane *and* the server at once. The clone is a

@@ -29,7 +29,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-wasip2
+          targets: wasm32-wasip2,wasm32-wasip3
 
       - uses: Swatinem/rust-cache@v2
 
@@ -78,7 +78,7 @@ jobs:
 
           if ! printf '%s' "$line" | grep -qE 'tag = "[0-9]+\.[0-9]+\.[0-9]+'; then
             echo "::error title=Pumpkin API tag missing::expected a stable release tag such as \
-          'tag = \"0.2.0+26.3-26.51\"'."
+          'tag = \"0.3.0+26.4-26.70\"'."
             exit 1
           fi
 
@@ -110,7 +110,7 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
-  # Plugin: build the wasm32-wasip2 component.
+  # Plugin: build the wasm32-wasip3 component.
   #
   # No checkout/vendor step is needed: the plugin's `pumpkin-plugin-api`
   # dependency is a git tag, so cargo fetches the API (and the exact pinned
@@ -121,7 +121,7 @@ jobs:
   # this job is the only place the `Plugin` impl is type-checked and linted.
   # ---------------------------------------------------------------------------
   plugin:
-    name: plugin (wasm32-wasip2 component)
+    name: plugin (wasm32-wasip3 component)
     runs-on: ubuntu-latest
     needs: core
     steps:
@@ -131,16 +131,19 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: wasm32-wasip2
+          targets: wasm32-wasip2,wasm32-wasip3
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: wasip2
+          key: wasip3
 
+      # Retain the WASIp2 compile check. Only WASIp3 is deployed to Pumpkin.
       - name: Clippy (WASI-only ABI glue)
         run: |
           cargo clippy \
+            --locked \
             --target wasm32-wasip2 \
+            --target wasm32-wasip3 \
             -p plasmo-voice-plugin \
             --all-targets \
             -- -D warnings
@@ -148,16 +151,18 @@ jobs:
       - name: Build component
         run: |
           cargo build \
+            --locked \
             --target wasm32-wasip2 \
+            --target wasm32-wasip3 \
             -p plasmo-voice-plugin \
             --release
 
       - name: Verify component shape
         run: |
           set -euo pipefail
-          wasm=$(find target/wasm32-wasip2/release -maxdepth 1 -name 'plasmo_voice_plugin.wasm' -type f | head -n1)
+          wasm=$(find target/wasm32-wasip3/release -maxdepth 1 -name 'plasmo_voice_plugin.wasm' -type f | head -n1)
           if [ -z "$wasm" ]; then
-            echo "::error title=No component produced::the build emitted no plasmo_voice_plugin.wasm under target/wasm32-wasip2/release"
+            echo "::error title=No component produced::the build emitted no plasmo_voice_plugin.wasm under target/wasm32-wasip3/release"
             exit 1
           fi
           echo "component: $wasm ($(stat -c%s "$wasm") bytes)"
@@ -182,24 +187,26 @@ jobs:
       - name: Verify the plugin exports the host entry points
         run: |
           set -euo pipefail
-          wasm=target/wasm32-wasip2/release/plasmo_voice_plugin.wasm
-          # `wasm-tools print` decodes the component and prints its WAT. Grepping
-          # the decoded text proves the guest really does export the functions the
-          # Pumpkin host looks up, rather than merely being a well-formed blob.
-          wasm-tools print "$wasm" > component.wat
-          for entry in init-plugin get-metadata on-load on-unload handle-event handle-ipc-message; do
-            if ! grep -q "\"$entry\"" component.wat; then
-              echo "::error title=Missing entry point::$entry is not exported by the component"
-              exit 1
-            fi
-            echo "ok: $entry"
+          wasm=target/wasm32-wasip3/release/plasmo_voice_plugin.wasm
+          wasm-tools validate "$wasm"
+          wasm-tools component wit "$wasm" > component.wit
+          grep -Fq 'export pumpkin:plugin/metadata@0.2.0;' component.wit
+          grep -Fq 'get-metadata: func(' component.wit
+          grep -Fq 'export init-plugin: func(' component.wit
+          for entry in on-load on-unload handle-event handle-command handle-ipc-message; do
+            grep -Fq "export $entry: async func(" component.wit
           done
+          # A transitive dependency can pull in WASIp2 even on a WASIp3 build.
+          if grep -E '^[[:space:]]*import wasi:' component.wit | grep -vE '@0\.3\.'; then
+            echo "::error::Pumpkin requires WASIp3 for all WASI imports"
+            exit 1
+          fi
 
       - name: Upload component
         uses: actions/upload-artifact@v4
         with:
-          name: plasmo-voice-plugin-wasm32-wasip2
-          path: target/wasm32-wasip2/release/*.wasm
+          name: plasmo-voice-plugin-wasm32-wasip3
+          path: target/wasm32-wasip3/release/*.wasm
           if-no-files-found: error
           retention-days: 14
 

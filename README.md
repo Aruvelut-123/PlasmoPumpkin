@@ -2,63 +2,58 @@
 
 A [Plasmo Voice](https://github.com/plasmoapp/plasmo-voice)-compatible voice server for
 [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin), written in Rust and shipped as a
-`wasm32-wasip2` WebAssembly component. Players who have the Plasmo Voice mod connect over
+`wasm32-wasip3` WebAssembly component. Players who have the Plasmo Voice mod connect over
 UDP and hear each other by proximity, using the normal in-game voice settings screen.
 
-Verified against **Plasmo Voice 2.1.17** on **Minecraft 26.3** (Pumpkin `0.2.0+26.3-26.51`).
+This build targets Pumpkin `0.3.0+26.4-26.70` (Java 26.4, protocol 778).
+The Rust SDK from that release provides the Wasm API `pumpkin:plugin@0.2.0`.
 
 ## Workspace
 
 | Crate | Target | What it is |
 | --- | --- | --- |
 | [`plasmo-voice-core`](crates/plasmo-voice-core) | any (host) | the Plasmo Voice wire format: UDP + TCP codecs, packet registry, data models |
-| [`plasmo-voice-plugin`](crates/plasmo-voice-plugin) | `wasm32-wasip2` | the voice server: control plane, UDP audio relay, keep-alive, persistence, translated `LanguagePacket` replies |
+| [`plasmo-voice-plugin`](crates/plasmo-voice-plugin) | `wasm32-wasip3` | the voice server: control plane, UDP audio relay, keep-alive, persistence, translated `LanguagePacket` replies |
 
-## Status
+## Verification
 
-| Check | State |
-| --- | --- |
-| `cargo test --workspace` | ✅ 116 tests |
-| `cargo fmt --all -- --check` | ✅ clean |
-| `cargo clippy -D warnings`, host and `wasm32-wasip2` | ✅ clean |
-| `wasm32-wasip2` component build | ✅ builds and loads in Pumpkin |
-| CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) | ✅ `core`, `policy`, `plugin`, `hygiene` |
+Two simulated clients advertising Plasmo Voice 2.1.17 completed the handshake,
+key exchange, UDP relay and mute checks on the pinned server. A real modded client
+is still needed to check audible playback and the voice settings screen.
 
 ## Quick start
 
 ```powershell
-rustup target add wasm32-wasip2
-cargo build --target wasm32-wasip2 -p plasmo-voice-plugin --release
+rustup target add wasm32-wasip3
+cargo build --locked --target wasm32-wasip3 -p plasmo-voice-plugin --release
 ```
 
-Copy `target/wasm32-wasip2/release/plasmo_voice_plugin.wasm` to the server's
-`plugins/plasmo-voice.wasm`, then pre-approve its permissions in `pumpkin.toml`:
+Stop the server and copy `target/wasm32-wasip3/release/plasmo_voice_plugin.wasm` to
+`plugins/plasmo-voice.wasm`. Keep `plugins/data/plasmo-voice/` when upgrading to reuse
+the configuration, keys, port and mutes. Pre-approve the plugin in `pumpkin.toml`.
 
 ```toml
-[plugins]
-enabled = true
-ask_permission_confirmation = false
+[plugins.overrides."plasmo-voice"]
+loopback_only = false
 allowed_permissions = [
-    "network.udp",              # bind the voice socket (implies receive)
-    "network.udp.connect",      # send datagrams back to clients
+    "network.udp",
+    "network.udp.connect",
     "network.udp.outgoingdatagram",
-    "fs.read.data",             # persisted state, and the translations it reports
+    "fs.read.data",
     "fs.write.data",
 ]
 ```
 
-Keep `plugins.loopback_only = false`, and forward the **voice UDP port** the plugin prints
-at startup — it is a second port, separate from Minecraft's. Until the permission prompt is
-answered — on a headless server it cannot be, and Pumpkin then caches the denial in
-`plugins/permission_cache.json` — the plugin is not running at all, so the block above is
-the way out.
+Start Pumpkin and forward the **voice UDP port** printed at startup for remote clients.
+Restart Pumpkin when replacing the component. The host keeps registered commands in
+memory until restart.
 
 ## How it works
 
-* **End-to-end audio encryption** — at registration the server generates a 16-byte AES
-  key and wraps it per client with RSA/PKCS1v15, exactly like upstream
-  `VoiceTcpServerConnectionManager`; the `ConfigPacket.encryption` field carries it, and
-  the already-encrypted Opus frames are relayed verbatim. The server never touches the
+* **Audio encryption** — the server generates a 16-byte AES key on first load and
+  persists it in `state.toml`. During registration the server wraps the key for each
+  client with RSA/PKCS1v15 and sends it in `ConfigPacket.encryption`. It relays
+  encrypted Opus frames verbatim. The server never touches the
   audio cipher. The protocol leaves `encryption` nullable and the client
   (`ModServerConnection.handle`) natively runs plaintext when it is — so a client that
   sends no usable public key gets a `ConfigPacket` without one and speaks in the clear,
@@ -89,7 +84,7 @@ A loaded server prints, at startup:
 [INFO] the voice tick pump is running: the UDP socket on port Some(51572) is being drained
 ```
 
-A client joining adds:
+A client joining adds lines like these. Redact session secrets before sharing logs.
 
 ```text
 [INFO] starting the voice handshake with <player>
@@ -98,7 +93,7 @@ A client joining adds:
 [INFO] the client asked for the server's translations; replying with 1 entries
 ```
 
-* No startup line at all → the plugin is not loaded; see the permission trap above.
+* No startup line at all → the plugin is not loaded; check the permissions above.
 * The startup lines but no handshake → Pumpkin is not delivering the join event.
 * A handshake but no "opened its UDP connection" → the client's datagrams never arrive:
   address, UDP port, firewall. That is exactly the client's *"Cannot connect to the UDP
@@ -114,7 +109,7 @@ line's name.
 
 ## Scope
 
-The connect → config → relay path works end to end. The surface deliberately matches a
+The plugin targets a
 **zero-addon upstream server** — stock `plasmo-voice` registers nothing more:
 
 * Only the **proximity** activation and source line exist (`ProximityServerActivation`
@@ -130,11 +125,11 @@ The connect → config → relay path works end to end. The surface deliberately
   same split upstream relies on).
 * **Vanish is honored**: a periodic `canSee` sweep (once a second) mirrors the host's
   hide/show state into the relay, and a vanished pair goes silent in **both** directions.
-* **Mutes are enforced**: `/vmute`, `/vunmute` and `/vmutelist` are gated on the
-  upstream nodes `pv.mute`, `pv.unmute` and `pv.mutelist` (operator-only by default),
-  and the handlers re-check the same node. The two target commands accept names,
-  UUIDs and `@`-selectors; mutes persist across restarts in `mutes.toml`, lift on
-  schedule, and the muted player's client hears about every change.
+* **Mute permissions** default to operators. The commands `/vmute`, `/vunmute` and
+  `/vmutelist` check `plasmo-voice:pv.mute`, `plasmo-voice:pv.unmute` and
+  `plasmo-voice:pv.mutelist`, respectively. The first two commands accept names,
+  UUIDs and `@`-selectors for online players. Mutes persist across restarts in
+  `mutes.toml` and temporary mutes lift automatically.
 * **Positions are live**: the relay re-reads every voice player's position from the
   host on a per-tick schedule (the move event is only a sub-tick hint), so distance
   filtering never depends on events arriving.
@@ -162,11 +157,11 @@ canonical ones:
 | Whole workspace tests | `cargo test --workspace` |
 | Format check | `cargo fmt --all -- --check` |
 | Host lint | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Component lint | `cargo clippy --target wasm32-wasip2 -p plasmo-voice-plugin --all-targets -- -D warnings` |
-| Component build | `cargo build --target wasm32-wasip2 -p plasmo-voice-plugin --release` |
+| Component lint | `cargo clippy --locked --target wasm32-wasip2 --target wasm32-wasip3 -p plasmo-voice-plugin --all-targets -- -D warnings` |
+| Component build | `cargo build --locked --target wasm32-wasip2 --target wasm32-wasip3 -p plasmo-voice-plugin --release` |
 
-There are no wrapper scripts; if this table and the workflow ever disagree, the workflow
-wins.
+WASIp2 is an additional compile check. Install only the WASIp3 build on this release.
+CI checks the exported callbacks and WASI imports with `wasm-tools component wit`.
 
 ## Credits
 

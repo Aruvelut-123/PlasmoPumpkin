@@ -1,6 +1,6 @@
 [package]
 name = "plasmo-voice-plugin"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Plasmo Voice-compatible voice server, running as a Pumpkin WASM component."
 # LGPL-3.0, like upstream Plasmo Voice: this package bundles their
@@ -9,7 +9,7 @@ license = "LGPL-3.0-only"
 
 [lib]
 # The plugin is loaded as a WebAssembly *component*; `cdylib` is what the
-# Pumpkin loader expects (see .recon/PLUGIN-INTEGRATION.md §5).
+# Pumpkin loader expects.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
@@ -18,44 +18,12 @@ plasmo-voice-core = { path = "../plasmo-voice-core" }
 uuid = "1"
 tracing = "0.1"
 
-# RSA public-key encryption, for the `ConfigPacket.encryption` key exchange — the one
-# cryptographic operation this *server* performs (see `src/crypto.rs`). Pure Rust, so it
-# builds for `wasm32-wasip2`; the component's only new import is `wasi:random/random`,
-# which the Pumpkin runtime already registers (`wasmtime_wasi::p2::add_to_linker_async`).
-#
-# `sha2` is not needed: upstream uses `Cipher.getInstance("RSA")`, which is
-# RSA/ECB/PKCS1Padding — no digest. `getrandom` is what reaches the host's entropy, and it
-# is load-bearing: PKCS#1 v1.5 padding must be unpredictable, and a guessable AES key would
-# be worse than the plaintext this replaces.
-rsa = "0.9"
-rand_core = { version = "0.6", features = ["getrandom"] }
+# Plasmo Voice uses RSA/ECB/PKCS1Padding for ConfigPacket.encryption.
+# getrandom 0.4 uses WASIp3 directly, avoiding WASIp2 adapter imports.
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
 
 [target.'cfg(target_os = "wasi")'.dependencies]
-# Pumpkin plugin ABI. `pumpkin-plugin-api` runs `wit_bindgen::generate!` for us —
-# a plugin must never call it itself.
-#
-# Pinned to the latest Pumpkin *stable* API: 0.2.0+26.3-26.51.
-#
-# This is a git dependency on the release tag, not a crates.io version. The git
-# source resolves straight from GitHub, so it is immune to stale crates.io
-# mirrors — a mirror that has not synced the 0.2.0 release is a common failure
-# mode for anyone behind one (the mirror only carries 0.1.0-dev). The tag also
-# names the exact commit the API was verified against.
-#
-# WASI-ONLY, and that is load-bearing. The API crate generates the component's
-# guest exports (`impl wit::Guest for Component` and friends, marked with
-# `#[unsafe(export_name = ...)]`). Those names are WIT-mangled, e.g.
-# "pumpkin:plugin/metadata@0.1.0#get-metadata". For a `cdylib`, rustc hands the
-# linker an ELF *version script* listing every exported symbol, and a version
-# script cannot contain `:`, `@` or `#` — so linking this crate for a native
-# target dies with:
-#
-#     rust-lld: error: list:10: ; expected, but got :
-#         cabi_post_pumpkin:plugin/metadata@0.1.0#get-metadata;
-#
-# Restricting the dependency to WASI keeps the component ABI out of the host
-# build, which is exactly what AGENTS.md rule 6 asks for, and what makes
-# `cargo test --workspace` work natively. The plugin's own host-testable logic
-# (the protocol server, the state format, the socket pump) has no Pumpkin
-# dependency and is covered by the unit tests in this crate.
-pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.0+26.3-26.51" }
+# This release generates pumpkin:plugin@0.2.0 bindings. Keep component exports
+# out of native tests and pin the SDK by tag for reproducible builds.
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.3.0+26.4-26.70" }

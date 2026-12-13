@@ -89,13 +89,13 @@ impl MuteHandler {
 }
 
 impl CommandHandler for MuteHandler {
-    fn handle(
+    async fn handle(
         &self,
         sender: CommandSender,
         server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        if sender.is_player() && !sender.has_permission(&server, &permission_node(PERM_MUTE)) {
+        if sender.is_player() && !sender.has_permission(permission_node(PERM_MUTE)).await {
             return Err(CommandError::PermissionDenied);
         }
 
@@ -195,13 +195,13 @@ impl UnmuteHandler {
 }
 
 impl CommandHandler for UnmuteHandler {
-    fn handle(
+    async fn handle(
         &self,
         sender: CommandSender,
-        server: Server,
+        _server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        if sender.is_player() && !sender.has_permission(&server, &permission_node(PERM_UNMUTE)) {
+        if sender.is_player() && !sender.has_permission(permission_node(PERM_UNMUTE)).await {
             return Err(CommandError::PermissionDenied);
         }
 
@@ -223,7 +223,9 @@ impl CommandHandler for UnmuteHandler {
         for player in players {
             let player_id = player_uuid(&player.get_id());
             let name = player.get_name();
-            match mute::store().unmute(&player_id) {
+            // Drop the guard before save and broadcast both read the mute store.
+            let removed = mute::store().unmute(&player_id);
+            match removed {
                 Some(_) => {
                     if let Err(error) = mute::save(&self.folder) {
                         tracing::warn!(%error, "could not persist the mute table");
@@ -254,13 +256,13 @@ impl CommandHandler for UnmuteHandler {
 struct ListHandler;
 
 impl CommandHandler for ListHandler {
-    fn handle(
+    async fn handle(
         &self,
         sender: CommandSender,
         server: Server,
         _args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        if sender.is_player() && !sender.has_permission(&server, &permission_node(PERM_MUTE_LIST)) {
+        if sender.is_player() && !sender.has_permission(permission_node(PERM_MUTE_LIST)).await {
             return Err(CommandError::PermissionDenied);
         }
 
@@ -344,11 +346,7 @@ fn build_mute_list_command() -> Command {
 ///
 /// `notify_muted` / `notify_unmuted` mirror `voice.notifications().muted()` /
 /// `.unmuted()`: whether the affected player is told by `/vmute` / `/vunmute`.
-pub fn register(
-    context: &Context,
-    notify_muted: bool,
-    notify_unmuted: bool,
-) -> Result<usize, String> {
+pub async fn register(context: &Context, notify_muted: bool, notify_unmuted: bool) -> usize {
     let folder = context.get_data_folder();
 
     // Load the persisted mute table into the store so `/vmutelist` and the
@@ -373,9 +371,18 @@ pub fn register(
         }
     }
 
-    context.register_command(build_mute_command(&folder, notify_muted), PERM_MUTE);
-    context.register_command(build_unmute_command(&folder, notify_unmuted), PERM_UNMUTE);
-    context.register_command(build_mute_list_command(), PERM_MUTE_LIST);
+    context
+        .register_command(build_mute_command(&folder, notify_muted), PERM_MUTE.into())
+        .await;
+    context
+        .register_command(
+            build_unmute_command(&folder, notify_unmuted),
+            PERM_UNMUTE.into(),
+        )
+        .await;
+    context
+        .register_command(build_mute_list_command(), PERM_MUTE_LIST.into())
+        .await;
 
-    Ok(3)
+    3
 }
