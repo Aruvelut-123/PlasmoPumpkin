@@ -16,14 +16,13 @@
 //! * the algorithm string is passed to `Cipher.getInstance` by the client, so it is
 //!   [`AES_ALGORITHM`] verbatim;
 //! * the padding is `RSA/ECB/PKCS1Padding` — Java's `Cipher.getInstance("RSA")` default —
-//!   which is RSAES-PKCS1-v1_5 ([`Pkcs1v15Encrypt`]), *not* OAEP.
+//!   which is RSAES-PKCS1-v1_5 ([`PublicKey::pkcs1v15_encrypt`]), *not* OAEP.
 
 use std::fmt;
 
 use plasmo_voice_core::data::EncryptionInfo;
-use rand_core::{OsRng, RngCore};
+use rsa::PublicKey;
 use rsa::pkcs8::DecodePublicKey;
-use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
 
 /// `EncryptionInfo.algorithm`, exactly as upstream spells it.
 ///
@@ -68,13 +67,12 @@ impl AesKey {
     /// it makes the traffic *look* protected.
     pub fn generate() -> Result<Self, String> {
         let mut bytes = [0u8; AES_KEY_LEN];
-        OsRng
-            .try_fill_bytes(&mut bytes)
+        getrandom::fill(&mut bytes)
             .map_err(|error| format!("the host provided no secure randomness: {error}"))?;
         Ok(Self(bytes))
     }
 
-    /// Lowercase hex, for `state.json`.
+    /// Lowercase hex, for `state.toml`.
     #[must_use]
     pub fn to_hex(&self) -> String {
         let mut out = String::with_capacity(AES_KEY_LEN * 2);
@@ -121,12 +119,12 @@ impl AesKey {
     /// `X509EncodedKeySpec(publicKey.getEncoded())` — or when the key is too small to hold
     /// a PKCS#1 v1.5 block.
     pub fn encrypt_for(&self, public_key_der: &[u8]) -> Result<Vec<u8>, String> {
-        let public_key = RsaPublicKey::from_public_key_der(public_key_der).map_err(|error| {
+        let public_key = PublicKey::from_public_key_der(public_key_der).map_err(|error| {
             format!("the client's public key is not an X.509 RSA public key: {error}")
         })?;
 
         public_key
-            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &self.0)
+            .pkcs1v15_encrypt(&self.0)
             .map_err(|error| format!("RSA/PKCS1 encryption of the AES key failed: {error}"))
     }
 
@@ -160,7 +158,7 @@ fn hex_value(byte: u8) -> Option<u8> {
 mod tests {
     use std::sync::OnceLock;
 
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs8::EncodePublicKey;
 
     use super::*;
@@ -169,11 +167,11 @@ mod tests {
     ///
     /// Generating this per test would dominate the suite's runtime, and the only property
     /// the tests need is that the client half is a real key.
-    fn client_keypair() -> &'static (RsaPrivateKey, Vec<u8>) {
-        static PAIR: OnceLock<(RsaPrivateKey, Vec<u8>)> = OnceLock::new();
+    fn client_keypair() -> &'static (PrivateKey, Vec<u8>) {
+        static PAIR: OnceLock<(PrivateKey, Vec<u8>)> = OnceLock::new();
         PAIR.get_or_init(|| {
-            let private = RsaPrivateKey::new(&mut OsRng, 2048).expect("keygen");
-            let der = RsaPublicKey::from(&private)
+            let private = PrivateKey::new(&mut getrandom::SysRng, 2048).expect("keygen");
+            let der = PublicKey::from(&private)
                 .to_public_key_der()
                 .expect("encode");
             (private, der.as_bytes().to_vec())
@@ -241,7 +239,7 @@ mod tests {
         );
 
         let recovered = private
-            .decrypt(Pkcs1v15Encrypt, &info.data)
+            .pkcs1v15_decrypt(&info.data)
             .expect("the client side decrypts");
         assert_eq!(recovered, [0x5a; AES_KEY_LEN]);
     }

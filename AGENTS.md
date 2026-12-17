@@ -12,13 +12,13 @@ Two crates, one workspace:
 
 * `crates/plasmo-voice-core` — the protocol. Pure Rust, no I/O, host-buildable, fully
   unit-tested. **This is the source of truth for anything on the wire.**
-* `crates/plasmo-voice-plugin` — the server. Compiles to `wasm32-wasip2`, implements the
+* `crates/plasmo-voice-plugin` — the server. Compiles to `wasm32-wasip3`, implements the
   `pumpkin-plugin-api::Plugin` trait, runs the UDP data plane in-guest.
 
   Inside that crate, everything that is *not* Pumpkin-specific — the protocol server, the
   config, the control-plane state machine, the state file, the socket pump, the IPC parser —
   is ordinary Rust and is covered by `cargo test` on the host. Only the ABI glue
-  (`channel.rs`, `tick.rs` and the `glue` module) names `pumpkin-plugin-api`, and that
+  (`channel.rs`, `commands.rs`, `tick.rs` and the `glue` module) names `pumpkin-plugin-api`, and that
   dependency is declared for `target_os = "wasi"` only. See rule 6 for why that is
   load-bearing.
 
@@ -26,29 +26,26 @@ Two crates, one workspace:
 
 1. **Never break `cargo test`.** The workspace must build and test cleanly on the host
    before you consider any change done.
-2. **Never break the `wasm32-wasip2` build.** The plugin is only useful as a component.
-   Verify both halves after touching plugin code:
+2. **Keep both WASI builds working.** Deploy only the `wasm32-wasip3` component.
+   Retain the `wasm32-wasip2` build and lint checks for compile compatibility.
 
    ```powershell
-   cargo build  --target wasm32-wasip2 -p plasmo-voice-plugin --release
-   cargo clippy --target wasm32-wasip2 -p plasmo-voice-plugin --all-targets -- -D warnings
+   cargo build  --locked --target wasm32-wasip2 --target wasm32-wasip3 -p plasmo-voice-plugin --release
+   cargo clippy --locked --target wasm32-wasip2 --target wasm32-wasip3 -p plasmo-voice-plugin --all-targets -- -D warnings
    ```
 
    The clippy run matters as much as the build: the ABI glue is invisible to the host
    lint, so this is the only place it gets checked (see rule 6).
-3. **Use, and only use, the latest Pumpkin *stable* API — currently `0.2.0`
-   (`0.2.0+26.3-26.51`).** This is pinned in
-   `crates/plasmo-voice-plugin/Cargo.toml` as a **git tag**, not a crates.io version:
+3. **Pin the latest stable Pumpkin SDK by git tag.** The release
+   `0.3.0+26.4-26.70` provides `pumpkin:plugin@0.2.0`. The pin lives in
+   `crates/plasmo-voice-plugin/Cargo.toml`.
 
    ```toml
-   pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.2.0+26.3-26.51" }
+   pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.3.0+26.4-26.70" }
    ```
 
-   * Do **not** replace it with a crates.io semver requirement. `0.2.0` is on
-     crates.io, but regional mirrors lag and often only carry the obsolete
-     `0.1.0-dev` prerelease, which makes the build fail with *"failed to select a
-     version for the requirement `pumpkin-plugin-api = "^0.2.0"`"*. The git tag
-     bypasses mirrors and pins the exact upstream commit.
+   * Keep the git tag to avoid lagging crates.io mirrors and select the exact
+     server release. The Rust SDK and the Wasm interface have separate versions.
    * Do **not** pin `0.1.0-dev` or otherwise work against an older ABI.
    * When Pumpkin publishes a newer stable API, updating the tag is part of your
      change — an out-of-date pin is a bug. Refresh `Cargo.lock` too.
@@ -60,24 +57,11 @@ Two crates, one workspace:
    equivalent would be prettier.
 5. **Do not add a third-party dependency to `plasmo-voice-core` without a written
    justification** in the commit message. The crate currently depends only on `uuid`.
-6. **The plugin crate must not be a workspace member dependency of the host build.**
-   `wasm32-wasip2` code does not link in native tests; keep the component build isolated.
-   Concretely: `pumpkin-plugin-api` is declared under
-   `[target.'cfg(target_os = "wasi")'.dependencies]`, and every line that names it lives in
-   `channel.rs`, `tick.rs` or the `glue` module of `lib.rs` — all three are `cfg`-gated.
-
-   This is not a preference. The API generates the component's guest exports, whose symbol
-   names are WIT-mangled (`pumpkin:plugin/metadata@0.1.0#get-metadata`). rustc lists the
-   exported symbols in the ELF *version script* it hands the linker for a `cdylib`, and a
-   version script cannot contain `:`, `@` or `#`, so linking this crate for a native target
-   fails outright:
-
-   ```
-   rust-lld: error: list:10: ; expected, but got :
-       cabi_post_pumpkin:plugin/metadata@0.1.0#get-metadata;
-   ```
-
-   Do not "fix" that by excluding the crate from `cargo test`; fix the dependency scope.
+6. **Keep the Pumpkin SDK isolated from host builds.** Declare `pumpkin-plugin-api`
+   under `[target.'cfg(target_os = "wasi")'.dependencies]`. Keep Pumpkin imports
+   and component registration inside the WASI-only modules `channel`, `commands`,
+   `tick` and `glue`. Native workspace tests must still exercise the plugin's
+   protocol handling, socket pump, configuration and persistence without a host.
 7. **One licence — LGPL-3.0 — and keep the credit.** The whole repository is LGPL-3.0,
    because it reimplements Plasmo Voice's protocol from their source and bundles their
    locale data (`crates/plasmo-voice-plugin/languages/`, verbatim from
@@ -134,15 +118,18 @@ byte sequence, not just `encode → decode == original`.
 Derived from the pinned API source and verified against a real wasm build; re-read the
 pinned API before changing plugin structure.
 
-* Target is `wasm32-wasip2` (a **component**). `wasm32-wasip1` modules will not load.
-* `[lib] crate-type = ["cdylib"]`.
+* Deploy a `wasm32-wasip3` component. Check all `wasi:` imports for version 0.3.
+  A transitive Preview 1 dependency can introduce unsupported WASIp2 imports.
+* Use `crate-type = ["cdylib", "rlib"]` for the component and native integration tests.
 * A plugin **never calls `wit_bindgen::generate!` itself** — `pumpkin-plugin-api` does it.
 * Registration is exactly one `register_plugin!(MyPlugin);`, and it lives inside the
   WASI-only `glue` module (rule 6) rather than at the crate root, so the host build never
   sees the ABI.
 * Only `Plugin::new` and `Plugin::metadata` are required; the rest are defaulted.
-* **IPC (`send-ipc-message`) is a control plane, not a data plane.** It is synchronous and
-  carries `Vec<u8>`; never push audio frames through it. Audio goes over the UDP socket.
+* Read each event through `EventRef::get`. Event registration is synchronous.
+  Await command registration, permission checks, payload sends and IPC. Release locks
+  before suspending because callbacks can overlap.
+* **Keep IPC for control messages.** Audio goes over the UDP socket.
 * The guest socket is policy-gated by the host. `network.udp.bind` implies receive;
   sending back to clients additionally needs `network.udp.connect` / `network.udp` /
   `network.outbound` / `network.udp.outgoingdatagram`.
@@ -201,12 +188,12 @@ fixing the disagreement is part of your change.
 * The Pumpkin workspace denies a large clippy set (`unwrap_used`, `panic`, `print_stdout`,
   …). If the plugin is built inside a Pumpkin-derived workspace, use `tracing`, not
   `println!`, and avoid `unwrap()`/`expect()` outside tests.
-* `std::net` UDP on wasip2 is real but young: only bind/send/receive are permitted by host
-  policy; anything else traps.
+* Keep the WASIp3 UDP socket nonblocking. Check the host permissions for binding
+  the socket and sending datagrams before testing the voice handshake.
 * Do **not** reintroduce `cargo-component`. Version 0.21.1 (current) cannot decode the
   component its own `wit-bindgen` 0.62 emits — it fails with `enum tag name 'generic-9x1'
-  is not in kebab case` *after* writing a valid component. `wasm32-wasip2` already produces
-  a component, so plain `cargo build --target wasm32-wasip2` is both sufficient and
+  is not in kebab case` *after* writing a valid component. `wasm32-wasip3` already produces
+  a component, so plain `cargo build --target wasm32-wasip3` is both sufficient and
   correct.
 * Editing `.recon/*.jsonl` session logs is never useful — they are raw captured history.
 
@@ -218,7 +205,7 @@ fixing the disagreement is part of your change.
 
    **The control plane runs in-guest over the Minecraft plugin-message channel**
    (`plasmo:voice/v2`, upstream's `BaseVoiceServer.CHANNEL_STRING`), which is the transport
-   upstream itself uses — not IPC. Pumpkin 0.2.0 exposes both halves
+   upstream itself uses — not IPC. Pumpkin API 0.2 exposes both halves
    (`PlayerCustomPayloadEvent` / `java-player::send-custom-payload`), so there is no
    companion plugin and no IPC hop in the voice path. Module split:
 
@@ -461,8 +448,7 @@ The two directions of `PingPacket` are not symmetric, and getting that wrong is 
   retired and announced with a `PlayerDisconnectPacket`, while its *registration* survives —
   the secret is sticky, so the same client can come back with it.
 * A client that changes UDP address is *followed* (`setRemoteAddress`), never duplicated.
-* Both directions are driven from the one clock the guest has: the Pumpkin tick event, since
-  Pumpkin 0.2.0 puts no `on_tick` on the `Plugin` trait.
+* The plugin drives both directions from `ServerTickStartEvent`.
 
 ### Protocol summary
 
@@ -526,28 +512,11 @@ decision is reached in this order:
    auto-approved;
 4. otherwise the host prompts on the console.
 
-A server started without a TTY **cannot prompt**, so the prompt fails and the denial is
-cached:
-
-```text
-[WARN] Console readline is not available; cannot prompt for plugin "plasmo-voice" permissions
-[WARN] Permission denied for plugin "plasmo-voice", skipping loading.
-```
-
-That means *the plugin is not running at all*. The denial is cached per plugin and survives
-restarts and even plugin updates, so clear `plugins/permission_cache.json` or pre-approve.
-The permissions this plugin needs:
-
-| Permission | Why |
-| --- | --- |
-| `network.udp.bind` | Bind the voice UDP socket. Implies receive. |
-| `network.udp.connect` *(or* `network.udp`*/*`network.outbound`*)* | Required to **send** datagrams back to clients from the unconnected socket. |
-| `fs.read.data` / `fs.write.data` | Persist server state (secret UUID, activations, source lines) in the plugin data folder. |
-| `network.dns` | Only if hostnames are resolved. |
-
-`plugins.loopback_only` must be `false` for clients on other machines, and the voice UDP
-port must be forwarded: forwarding only the Minecraft TCP port is not enough, and a host
-panel's firewall usually has to be told about UDP explicitly.
+A headless server cannot prompt and skips the plugin without caching that
+decision. Pre-approve the exact permissions from `metadata()` in
+`[plugins.overrides."plasmo-voice"]` as shown in `README.md`. Set
+`loopback_only = false` there and forward the voice UDP port for remote clients.
+Restart Pumpkin to replace plugins with registered commands.
 
 ### Build notes
 
@@ -556,7 +525,7 @@ panel's firewall usually has to be told about UDP explicitly.
   checkout, add a `[patch]` entry pointing at `crates/pumpkin-plugin-api`; do not change the
   published requirement.
 * `cargo-component` is deliberately not used (see §9) — plain
-  `cargo build --target wasm32-wasip2` is sufficient and correct.
+  `cargo build --target wasm32-wasip3` is sufficient and correct.
 * There are no wrapper scripts. `.github/workflows/ci.yml` is the only definition of the
   build, so nothing can drift out of sync with it.
 

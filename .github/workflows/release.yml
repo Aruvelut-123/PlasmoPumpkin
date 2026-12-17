@@ -33,11 +33,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-wasip2
+          targets: wasm32-wasip3
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: wasip2-release
+          key: wasip3-release
 
       # `pumpkin-plugin-api` is a git-tag dependency, so the Pumpkin API is
       # fetched by cargo itself. Only the tag itself is asserted here.
@@ -46,18 +46,18 @@ jobs:
           set -euo pipefail
           grep -E '^\s*pumpkin-plugin-api\s*=' crates/plasmo-voice-plugin/Cargo.toml
 
-      # wasm32-wasip2 already emits a component, so this is a plain build.
+      # wasm32-wasip3 already emits a component, so this is a plain build.
       # (`cargo-component` 0.21.1 cannot decode its own wit-bindgen 0.62 output.)
       #
       # `--locked` like CI: the lockfile pins the exact Pumpkin API commit the git
       # tag resolves to, so a release must not silently re-resolve to another one.
       - name: Build component
-        run: cargo build --locked --target wasm32-wasip2 -p plasmo-voice-plugin --release
+        run: cargo build --locked --target wasm32-wasip3 -p plasmo-voice-plugin --release
 
       - name: Verify component shape
         run: |
           set -euo pipefail
-          wasm=target/wasm32-wasip2/release/plasmo_voice_plugin.wasm
+          wasm=target/wasm32-wasip3/release/plasmo_voice_plugin.wasm
           if [ ! -f "$wasm" ]; then
             echo "::error title=No component produced::cargo build emitted no $wasm"
             exit 1
@@ -78,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp target/wasm32-wasip2/release/plasmo_voice_plugin.wasm dist/plasmo-voice.wasm
+          cp target/wasm32-wasip3/release/plasmo_voice_plugin.wasm dist/plasmo-voice.wasm
           ls -l dist
 
       # The changelog is built from the commit history, not written by hand.
@@ -149,11 +149,10 @@ jobs:
           {
             printf 'Plasmo Voice\u2013compatible voice server, built as a Pumpkin WASM component.\n\n'
             printf '**Install:** drop `plasmo-voice.wasm` into the server `plugins/` directory.\n'
-            printf 'The plugin needs `network.udp.bind`, a send permission\n'
-            printf '(`network.udp.connect` / `network.udp` / `network.outbound`) and\n'
-            printf '`fs.read.data` + `fs.write.data`; the server config must keep\n'
-            printf '`plugins.loopback_only = false`.\n\n'
-            printf 'Built against the pinned Pumpkin API `%s`.\n' "$api"
+            printf 'Allow `network.udp`, `network.udp.connect`, `network.udp.outgoingdatagram`,\n'
+            printf '`fs.read.data` and `fs.write.data` under `[plugins.overrides."plasmo-voice"]`.\n'
+            printf 'Set `loopback_only = false` there for remote clients.\n\n'
+            printf 'Built for Pumpkin `%s` with `pumpkin:plugin@0.2.0` and WASIp3.\n' "$api"
             if [ -n "$prev" ]; then
               printf '\nChanges since `%s`:\n' "$prev"
             else

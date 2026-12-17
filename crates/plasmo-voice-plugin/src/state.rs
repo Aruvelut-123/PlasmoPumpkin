@@ -246,15 +246,8 @@ impl VoiceServerState {
             .map_err(|error| format!("could not write {path}: {error}"))
     }
 
-    /// Derives a secret UUID from the platform's strongest available entropy.
-    ///
-    /// `wasm32-wasip2` *does* have a `getrandom` backend (`wasi:random/random`,
-    /// registered by the Pumpkin runtime — see `crypto.rs`), but this method keeps
-    /// its original clock + port mix through xorshift64*: the voice secret only
-    /// needs to be unguessable-per-server and stable across restarts, and the
-    /// persisted state is what actually makes it stable. [`crate::crypto::AesKey`]
-    /// is the one value that must be cryptographically strong, and it uses the
-    /// real random source.
+    /// Derives the persisted server UUID from the clock and port.
+    /// The AES key is generated separately by [`crate::crypto::AesKey::generate`].
     #[must_use]
     pub fn generate_secret(port: u16) -> String {
         Self::generate_secret_uuid(u64::from(port).rotate_left(17)).to_string()

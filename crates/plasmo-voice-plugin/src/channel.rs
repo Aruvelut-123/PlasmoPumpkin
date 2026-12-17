@@ -11,7 +11,7 @@
 //! payload sent to plain `plasmo:voice` vanishes silently. The name and its pinned
 //! assertion live in [`crate::control`], which the host build can test.
 //!
-//! Pumpkin 0.2.0 hands a plugin the same two primitives — `PlayerCustomPayloadEvent` and
+//! Pumpkin API 0.2 gives a plugin the same two primitives — `PlayerCustomPayloadEvent` and
 //! `java-player::send-custom-payload` — so the control plane runs **in-guest**, with no
 //! companion plugin and no IPC hop. This module is the ABI shim: it converts host events
 //! into [`crate::control`] calls and delivers the resulting [`Outbound`] messages. All the
@@ -43,12 +43,12 @@
 //! nothing and a client that does announce itself gets asked sooner), but join is the one
 //! that matters.
 
-use pumpkin_plugin_api::Server;
 use pumpkin_plugin_api::events::{
-    EventData, EventHandler, EventPriority, PlayerCustomPayloadEvent, PlayerJoinEvent,
+    EventHandler, EventPriority, EventRef, PlayerCustomPayloadEvent, PlayerJoinEvent,
     PlayerLeaveEvent, PlayerMoveEvent, PlayerRegisterChannelEvent,
 };
 use pumpkin_plugin_api::uuid::Uuid as WitUuid;
+use pumpkin_plugin_api::{Context, Player, Server};
 use uuid::Uuid;
 
 use crate::control::{Outbound, is_voice_channel};
@@ -80,11 +80,11 @@ pub fn wit_uuid(id: Uuid) -> WitUuid {
 /// A broadcast goes to every player with an **active voice connection** — upstream's
 /// `broadcast` only ever reaches players whose UDP connection exists, and reaching the
 /// rest would tell a client about players it has not been introduced to yet.
-fn deliver(server: &Server, message: Outbound) {
+async fn deliver(server: &Server, message: Outbound) {
     match message.to {
         Some(player_id) => {
             if let Some(player) = server.get_player_by_uuid(wit_uuid(player_id)) {
-                send(&player, &message.payload);
+                send(&player, message.payload).await;
             } else {
                 tracing::debug!(
                     player = %player_id,
@@ -100,7 +100,7 @@ fn deliver(server: &Server, message: Outbound) {
             });
             for player_id in recipients {
                 if let Some(player) = server.get_player_by_uuid(wit_uuid(player_id)) {
-                    send(&player, &message.payload);
+                    send(&player, message.payload.clone()).await;
                 }
             }
         }
@@ -108,7 +108,7 @@ fn deliver(server: &Server, message: Outbound) {
 }
 
 /// Writes one payload to one player.
-fn send(player: &pumpkin_plugin_api::Player, payload: &[u8]) {
+async fn send(player: &Player, payload: Vec<u8>) {
     let Some(java) = player.as_java() else {
         // Bedrock clients cannot run the Plasmo Voice mod, so there is nothing to say
         // to them.
@@ -118,15 +118,15 @@ fn send(player: &pumpkin_plugin_api::Player, payload: &[u8]) {
         );
         return;
     };
-    java.send_custom_payload(CHANNEL, payload);
+    java.send_custom_payload(CHANNEL.into(), payload).await;
 }
 
 /// Delivers every message the runtime has produced since the last call.
 ///
 /// Called from the tick pump, right after the socket has been drained.
-pub fn flush(server: &Server) {
+pub async fn flush(server: &Server) {
     for message in with_runtime(|runtime| runtime.take_control()) {
-        deliver(server, message);
+        deliver(server, message).await;
     }
 }
 
@@ -134,11 +134,8 @@ pub fn flush(server: &Server) {
 pub struct PayloadHandler;
 
 impl EventHandler<PlayerCustomPayloadEvent> for PayloadHandler {
-    fn handle(
-        &self,
-        server: Server,
-        event: EventData<PlayerCustomPayloadEvent>,
-    ) -> EventData<PlayerCustomPayloadEvent> {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerCustomPayloadEvent>) {
+        let Ok(event) = event.get() else { return };
         if !is_voice_channel(&event.channel) {
             // Worth a line: a payload on an unexpected channel is either another plugin's
             // traffic (ignore it) or a client that spells the voice channel differently
@@ -149,7 +146,7 @@ impl EventHandler<PlayerCustomPayloadEvent> for PayloadHandler {
                 bytes = event.data.len(),
                 "ignoring a custom payload that is not on a voice channel"
             );
-            return event;
+            return;
         }
         let player = &event.player;
         let player_id = player_uuid(&player.get_id());
@@ -180,9 +177,8 @@ impl EventHandler<PlayerCustomPayloadEvent> for PayloadHandler {
             with_runtime(|runtime| runtime.player_identified(&player_id));
         }
         for message in messages {
-            deliver(&server, message);
+            deliver(&server, message).await;
         }
-        event
     }
 }
 
@@ -193,11 +189,8 @@ impl EventHandler<PlayerCustomPayloadEvent> for PayloadHandler {
 pub struct ChannelRegisterHandler;
 
 impl EventHandler<PlayerRegisterChannelEvent> for ChannelRegisterHandler {
-    fn handle(
-        &self,
-        server: Server,
-        event: EventData<PlayerRegisterChannelEvent>,
-    ) -> EventData<PlayerRegisterChannelEvent> {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerRegisterChannelEvent>) {
+        let Ok(event) = event.get() else { return };
         if is_voice_channel(&event.channel) {
             let player_id = player_uuid(&event.player.get_id());
             // Info, not debug: this single line is the handshake's trigger. Without it a
@@ -213,9 +206,8 @@ impl EventHandler<PlayerRegisterChannelEvent> for ChannelRegisterHandler {
             with_runtime(|runtime| runtime.request_player_info(player_id, crate::server::now_ms()));
             // The request itself is queued; the pump sends it on the next tick, so a
             // client that registers the channel mid-tick is answered in order.
-            flush(&server);
+            flush(&server).await;
         }
-        event
     }
 }
 
@@ -223,11 +215,8 @@ impl EventHandler<PlayerRegisterChannelEvent> for ChannelRegisterHandler {
 pub struct LeaveHandler;
 
 impl EventHandler<PlayerLeaveEvent> for LeaveHandler {
-    fn handle(
-        &self,
-        server: Server,
-        event: EventData<PlayerLeaveEvent>,
-    ) -> EventData<PlayerLeaveEvent> {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(event) = event.get() else { return };
         let player_id = player_uuid(&event.player.get_id());
         tracing::debug!(name = %event.player.get_name(), "a voice player left");
         let messages = with_runtime(|runtime| {
@@ -236,9 +225,8 @@ impl EventHandler<PlayerLeaveEvent> for LeaveHandler {
                 .map_or_else(Vec::new, |protocol| protocol.control_disconnect(player_id))
         });
         for message in messages {
-            deliver(&server, message);
+            deliver(&server, message).await;
         }
-        event
     }
 }
 
@@ -253,11 +241,8 @@ impl EventHandler<PlayerLeaveEvent> for LeaveHandler {
 pub struct MoveHandler;
 
 impl EventHandler<PlayerMoveEvent> for MoveHandler {
-    fn handle(
-        &self,
-        _server: Server,
-        event: EventData<PlayerMoveEvent>,
-    ) -> EventData<PlayerMoveEvent> {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerMoveEvent>) {
+        let Ok(event) = event.get() else { return };
         let player = &event.player;
         let player_id = player_uuid(&player.get_id());
         let position = player.get_position();
@@ -267,7 +252,6 @@ impl EventHandler<PlayerMoveEvent> for MoveHandler {
                 protocol.set_position(&player_id, Some(world), position);
             }
         });
-        event
     }
 }
 
@@ -279,11 +263,8 @@ impl EventHandler<PlayerMoveEvent> for MoveHandler {
 pub struct JoinHandler;
 
 impl EventHandler<PlayerJoinEvent> for JoinHandler {
-    fn handle(
-        &self,
-        server: Server,
-        event: EventData<PlayerJoinEvent>,
-    ) -> EventData<PlayerJoinEvent> {
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(event) = event.get() else { return };
         let player_id = player_uuid(&event.player.get_id());
         tracing::info!(
             name = %event.player.get_name(),
@@ -292,8 +273,7 @@ impl EventHandler<PlayerJoinEvent> for JoinHandler {
         );
         with_runtime(|runtime| runtime.request_player_info(player_id, crate::server::now_ms()));
         // Queued by the request; the tick pump writes it out.
-        flush(&server);
-        event
+        flush(&server).await;
     }
 }
 
@@ -302,21 +282,12 @@ impl EventHandler<PlayerJoinEvent> for JoinHandler {
 /// All are `EventPriority::Normal` and non-blocking: none of them wants to modify the
 /// event it observes, and a payload must never jump ahead of the game logic that may be
 /// tearing a connection down.
-pub fn register(context: &pumpkin_plugin_api::Context) -> Result<Vec<u32>, String> {
-    let join = context
-        .register_event_handler(JoinHandler, EventPriority::Normal, false)
-        .map_err(|error| format!("could not register the voice join handler: {error}"))?;
-    let payload = context
-        .register_event_handler(PayloadHandler, EventPriority::Normal, false)
-        .map_err(|error| format!("could not register the voice payload handler: {error}"))?;
-    let channel = context
-        .register_event_handler(ChannelRegisterHandler, EventPriority::Normal, false)
-        .map_err(|error| format!("could not register the voice channel handler: {error}"))?;
-    let leave = context
-        .register_event_handler(LeaveHandler, EventPriority::Normal, false)
-        .map_err(|error| format!("could not register the voice leave handler: {error}"))?;
-    let movement = context
-        .register_event_handler(MoveHandler, EventPriority::Normal, false)
-        .map_err(|error| format!("could not register the voice move handler: {error}"))?;
-    Ok(vec![join, payload, channel, leave, movement])
+pub fn register(context: &Context) -> [u32; 5] {
+    [
+        context.register_event_handler(JoinHandler, EventPriority::Normal, false),
+        context.register_event_handler(PayloadHandler, EventPriority::Normal, false),
+        context.register_event_handler(ChannelRegisterHandler, EventPriority::Normal, false),
+        context.register_event_handler(LeaveHandler, EventPriority::Normal, false),
+        context.register_event_handler(MoveHandler, EventPriority::Normal, false),
+    ]
 }

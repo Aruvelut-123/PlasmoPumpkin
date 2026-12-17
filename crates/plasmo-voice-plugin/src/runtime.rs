@@ -3,7 +3,7 @@
 //! ## Why global state is the right call here
 //!
 //! On the host this crate is an ordinary library, but the artifact that actually
-//! runs is a `wasm32-wasip2` component. In that world:
+//! runs is a `wasm32-wasip3` component. In that world:
 //!
 //! * there is exactly **one** instance per component — `register_plugin!` stores
 //!   the plugin in a `OnceLock` and the host may only call `init-plugin` once;
@@ -51,7 +51,7 @@ pub struct VoiceRuntime {
     socket: Option<UdpSocket>,
     /// The running protocol state machine. `None` under the same conditions.
     protocol: Option<VoiceServer>,
-    /// Where `state.json` lives, filled in by `on_load`.
+    /// Where `state.toml` lives, filled in by `on_load`.
     data_folder: String,
     /// Datagrams received over the lifetime of the plugin (for status reporting).
     received: AtomicU64,
@@ -63,7 +63,7 @@ pub struct VoiceRuntime {
     /// Per-tick datagram budget, the rate limit that bounds the pump; see
     /// [`MAX_DATAGRAMS_PER_TICK`] and [`VoiceRuntime::set_max_datagrams_per_tick`].
     max_datagrams_per_tick: usize,
-    /// Control-plane messages waiting to be delivered over the `plasmo:voice` channel.
+    /// Control-plane messages waiting to be delivered over the `plasmo:voice/v2` channel.
     ///
     /// The socket and the channel are driven from the same tick but cannot be used from
     /// the same borrow: the tick pump drains the socket here, then hands these to the
@@ -350,9 +350,8 @@ impl VoiceRuntime {
             control.extend(handled.control);
         }
 
-        // Keep-alive shares the socket's clock. Pumpkin 0.2.0 puts no `on_tick` on
-        // the `Plugin` trait, so this tick *event* is the only timer the guest has
-        // — the same job upstream schedules every 100ms in `NettyUdpKeepAlive`.
+        // The tick event also drives the keep-alive sweep that upstream
+        // schedules every 100ms in `NettyUdpKeepAlive`.
         //
         // The cadence matters more than it looks: a Plasmo Voice client treats itself as
         // `connected` only while it keeps *receiving* pings, goes soft-dead after 7s
