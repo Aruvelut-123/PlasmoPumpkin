@@ -27,7 +27,7 @@ jobs:
       # Full history and tags: the changelog is generated from the commits
       # between the previous version tag and this one, which a shallow clone
       # cannot see at all.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
