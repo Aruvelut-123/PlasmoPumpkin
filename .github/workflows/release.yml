@@ -209,7 +209,7 @@ jobs:
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/plasmo-voice.wasm
           body_path: dist/CHANGELOG.md
@@ -219,7 +219,7 @@ jobs:
       # its component is not the one that tag released.
       - name: Refresh release notes
         if: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.tag != '' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag }}
           body_path: dist/CHANGELOG.md
