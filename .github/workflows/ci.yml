@@ -190,7 +190,7 @@ jobs:
           wasm=target/wasm32-wasip3/release/plasmo_voice_plugin.wasm
           wasm-tools validate "$wasm"
           wasm-tools component wit "$wasm" > component.wit
-          grep -Fq 'export pumpkin:plugin/metadata@0.2.0;' component.wit
+          grep -Fq 'export pumpkin:plugin/metadata@0.2.1;' component.wit
           grep -Fq 'get-metadata: func(' component.wit
           grep -Fq 'export init-plugin: func(' component.wit
           for entry in on-load on-unload handle-event handle-command handle-ipc-message; do

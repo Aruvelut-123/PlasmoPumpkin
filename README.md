@@ -6,7 +6,7 @@ A [Plasmo Voice](https://github.com/plasmoapp/plasmo-voice)-compatible voice ser
 UDP and hear each other by proximity, using the normal in-game voice settings screen.
 
 This build targets Pumpkin `0.3.1+26.4.1-26.70` (Java 26.4, protocol 778).
-The Rust SDK from that release provides the Wasm API `pumpkin:plugin@0.2.0`.
+The Rust SDK from that release provides the Wasm API `pumpkin:plugin@0.2.1`.
 
 ## Workspace
 

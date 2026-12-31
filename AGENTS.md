@@ -37,7 +37,7 @@ Two crates, one workspace:
    The clippy run matters as much as the build: the ABI glue is invisible to the host
    lint, so this is the only place it gets checked (see rule 6).
 3. **Pin the latest stable Pumpkin SDK by git tag.** The release
-   `0.3.1+26.4.1-26.70` provides `pumpkin:plugin@0.2.0`. The pin lives in
+   `0.3.1+26.4.1-26.70` provides `pumpkin:plugin@0.2.1`. The pin lives in
    `crates/plasmo-voice-plugin/Cargo.toml`.
 
    ```toml

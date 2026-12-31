@@ -152,7 +152,7 @@ jobs:
             printf 'Allow `network.udp`, `network.udp.connect`, `network.udp.outgoingdatagram`,\n'
             printf '`fs.read.data` and `fs.write.data` under `[plugins.overrides."plasmo-voice"]`.\n'
             printf 'Set `loopback_only = false` there for remote clients.\n\n'
-            printf 'Built for Pumpkin `%s` with `pumpkin:plugin@0.2.0` and WASIp3.\n' "$api"
+            printf 'Built for Pumpkin `%s` with `pumpkin:plugin@0.2.1` and WASIp3.\n' "$api"
             if [ -n "$prev" ]; then
               printf '\nChanges since `%s`:\n' "$prev"
             else
