@@ -26,4 +26,4 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 [target.'cfg(target_os = "wasi")'.dependencies]
 # This release generates pumpkin:plugin@0.2.0 bindings. Keep component exports
 # out of native tests and pin the SDK by tag for reproducible builds.
-pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.3.0+26.4-26.70" }
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.3.1+26.4.1-26.70" }
